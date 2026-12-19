@@ -1,0 +1,128 @@
+name: Build UxPlay Windows Portable
+
+on:
+  workflow_dispatch:
+    inputs:
+      uxplay_ref:
+        description: "要編譯的 FDH2/UxPlay 分支或版本標籤（預設為最新 master）"
+        required: false
+        default: "master"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: 1. 安裝 MSYS2 UCRT64 與編譯套件
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-libplist
+            mingw-w64-ucrt-x86_64-gstreamer
+            mingw-w64-ucrt-x86_64-gst-plugins-base
+            mingw-w64-ucrt-x86_64-gst-plugins-good
+            mingw-w64-ucrt-x86_64-gst-plugins-bad
+            mingw-w64-ucrt-x86_64-gst-libav
+
+      - name: 2. 下載 Bonjour SDK 與 UxPlay 原始碼並編譯
+        shell: msys2 {0}
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/G-P-S/bonjour-win-sdk.git /c/BonjourSDK
+          export BONJOUR_SDK_HOME="$(cygpath -w /c/BonjourSDK)"
+
+          git clone --depth 1 --branch "${{ inputs.uxplay_ref }}" https://github.com/FDH2/UxPlay.git uxplay-src
+          cmake -S uxplay-src -B uxplay-src/build -G Ninja
+          cmake --build uxplay-src/build
+
+          ls -lh uxplay-src/build/uxplay.exe
+
+      - name: 3. 收集 uxplay.exe、GStreamer 外掛與相依 DLL
+        shell: msys2 {0}
+        run: |
+          set -e
+          mkdir -p dist/lib/gstreamer-1.0
+          cp uxplay-src/build/uxplay.exe dist/
+
+          # 僅複製 AirPlay 畫面解碼、D3D11 渲染與 WASAPI 音訊需要的 GStreamer 外掛
+          PLUGINS=(
+            libgstcoreelements.dll
+            libgstapp.dll
+            libgsttypefindfunctions.dll
+            libgstvideoconvertscale.dll
+            libgstvideoconvert.dll
+            libgstvideoscale.dll
+            libgstaudioconvert.dll
+            libgstaudioresample.dll
+            libgstvolume.dll
+            libgstplayback.dll
+            libgstopengl.dll
+            libgstrawparse.dll
+            libgstautodetect.dll
+            libgstvideofilter.dll
+            libgstrtp.dll
+            libgstisomp4.dll
+            libgstmatroska.dll
+            libgstsoup.dll
+            libgstid3demux.dll
+            libgstwavparse.dll
+            libgstdirectsound.dll
+            libgstjpeg.dll
+            libgstpng.dll
+            libgstalphacolor.dll
+            libgstdeinterlace.dll
+            libgstaudioparsers.dll
+            libgstvideoparsersbad.dll
+            libgstd3d11.dll
+            libgstd3d12.dll
+            libgstwasapi.dll
+            libgstwasapi2.dll
+            libgsthls.dll
+            libgstlibav.dll
+          )
+
+          for p in "${PLUGINS[@]}"; do
+            if [ -f "/ucrt64/lib/gstreamer-1.0/$p" ]; then
+              cp "/ucrt64/lib/gstreamer-1.0/$p" dist/lib/gstreamer-1.0/
+            fi
+          done
+
+          # 用 ldd 自動掃描並複製所有相依的 DLL（執行兩輪確保深層相依不遺漏）
+          for round in 1 2; do
+            ldd dist/uxplay.exe dist/*.dll dist/lib/gstreamer-1.0/*.dll 2>/dev/null \
+              | awk '/=> \/ucrt64\/bin\// {print $3}' \
+              | sort -u \
+              | xargs -r -I{} cp -u "{}" dist/
+          done
+
+          echo "已打包 DLL 數量：$(ls -1 dist/*.dll | wc -l)"
+          echo "已打包 GStreamer 外掛數量：$(ls -1 dist/lib/gstreamer-1.0/*.dll | wc -l)"
+
+      - name: 4. 壓縮成 uxplay-win64-portable.zip
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist\uxplay.exe")) { throw "找不到 dist\uxplay.exe" }
+          Compress-Archive -Path dist\* -DestinationPath uxplay-win64-portable.zip -Force
+          Get-Item uxplay-win64-portable.zip
+
+      - name: 5. 自動發布到 GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: UxPlay Windows CLI Portable (#${{ github.run_number }})
+          body: |
+            由 GitHub Actions 自動編譯自 `FDH2/UxPlay`（分支：`${{ inputs.uxplay_ref }}`）。
+            解壓後直接搭配 Python 介面使用，無需在電腦安裝 MSYS2。
+          make_latest: true
+          files: uxplay-win64-portable.zip
