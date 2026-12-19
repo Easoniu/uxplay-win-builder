@@ -48,7 +48,7 @@ jobs:
 
           ls -lh uxplay-src/build/uxplay.exe
 
-      - name: 3. 收集 uxplay.exe、GStreamer 外掛與相依 DLL
+      - name: 3. 收集 uxplay.exe、完整 GStreamer 外掛與相依 DLL
         shell: msys2 {0}
         run: |
           set -e
@@ -56,54 +56,14 @@ jobs:
           mkdir -p dist/lib/gstreamer-1.0
           cp -v uxplay-src/build/uxplay.exe dist/
 
-          # 僅複製 AirPlay 畫面解碼、D3D11 渲染與 WASAPI 音訊需要的 GStreamer 外掛
-          PLUGINS=(
-            libgstcoreelements.dll
-            libgstapp.dll
-            libgsttypefindfunctions.dll
-            libgstvideoconvertscale.dll
-            libgstvideoconvert.dll
-            libgstvideoscale.dll
-            libgstaudioconvert.dll
-            libgstaudioresample.dll
-            libgstvolume.dll
-            libgstplayback.dll
-            libgstopengl.dll
-            libgstrawparse.dll
-            libgstautodetect.dll
-            libgstvideofilter.dll
-            libgstrtp.dll
-            libgstisomp4.dll
-            libgstmatroska.dll
-            libgstsoup.dll
-            libgstid3demux.dll
-            libgstwavparse.dll
-            libgstdirectsound.dll
-            libgstjpeg.dll
-            libgstpng.dll
-            libgstalphacolor.dll
-            libgstdeinterlace.dll
-            libgstaudioparsers.dll
-            libgstvideoparsersbad.dll
-            libgstd3d11.dll
-            libgstd3d12.dll
-            libgstwasapi.dll
-            libgstwasapi2.dll
-            libgsthls.dll
-            libgstlibav.dll
-          )
+          # 完整複製所有已安裝的 GStreamer 外掛（包含 libgstlevel.dll 與硬體解碼外掛）
+          cp /ucrt64/lib/gstreamer-1.0/*.dll dist/lib/gstreamer-1.0/
 
-          for p in "${PLUGINS[@]}"; do
-            if [ -f "/ucrt64/lib/gstreamer-1.0/$p" ]; then
-              cp "/ucrt64/lib/gstreamer-1.0/$p" dist/lib/gstreamer-1.0/
-            fi
-          done
-
-          # 分三輪掃描相依 DLL，避免管線錯誤中斷並確保深層相依不遺漏
+          # 分三輪掃描相依 DLL（用 xargs 分批避免超過 Windows 指令長度限制）
           for round in 1 2 3; do
             files=(dist/uxplay.exe dist/*.dll dist/lib/gstreamer-1.0/*.dll)
             echo "第 $round 輪掃描，目前檔案數：${#files[@]}"
-            ldd "${files[@]}" > ldd_out.txt 2>/dev/null || true
+            printf '%s\n' "${files[@]}" | xargs -r -n 40 ldd > ldd_out.txt 2>/dev/null || true
             awk '/=> \/ucrt64\/bin\// {print $3}' ldd_out.txt | sort -u > dll_list.txt
             while IFS= read -r dll; do
               if [ -n "$dll" ] && [ -f "$dll" ]; then
@@ -115,6 +75,23 @@ jobs:
             done < dll_list.txt
           done
           rm -f ldd_out.txt dll_list.txt
+
+          # 打包前自動驗證關鍵外掛是否都能正常載入
+          unset GST_PLUGIN_PATH GST_PLUGIN_PATH_1_0
+          export GST_PLUGIN_SYSTEM_PATH_1_0="$(cygpath -w "$(pwd)/dist/lib/gstreamer-1.0")"
+          export GST_REGISTRY="$(cygpath -w "$(pwd)/test-registry.bin")"
+          for elem in level avdec_aac h264parse h265parse; do
+            /ucrt64/bin/gst-inspect-1.0.exe "$elem" > /dev/null
+            echo "✓ 元件驗證通過：$elem"
+          done
+          for hw in d3d11videosink wasapisink; do
+            if /ucrt64/bin/gst-inspect-1.0.exe "$hw" > /dev/null 2>&1; then
+              echo "✓ 輸出元件驗證通過：$hw"
+            else
+              echo "⚠ 雲端環境無硬體裝置，已保留檔案待本機載入：$hw"
+            fi
+          done
+          rm -f test-registry.bin
 
           dlls=(dist/*.dll)
           plugins=(dist/lib/gstreamer-1.0/*.dll)
@@ -134,7 +111,6 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: UxPlay Windows CLI Portable (#${{ github.run_number }})
           body: |
-            由 GitHub Actions 自動編譯自 `FDH2/UxPlay`（分支：`${{ inputs.uxplay_ref }}`）。
-            解壓後直接搭配 Python 介面使用，無需在電腦安裝 MSYS2。
+            由 GitHub Actions 自動編譯自 `FDH2/UxPlay`（分支：`${{ inputs.uxplay_ref }}`），內含完整 GStreamer 外掛。
           make_latest: true
           files: uxplay-win64-portable.zip
