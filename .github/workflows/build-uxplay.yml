@@ -52,8 +52,9 @@ jobs:
         shell: msys2 {0}
         run: |
           set -e
+          shopt -s nullglob
           mkdir -p dist/lib/gstreamer-1.0
-          cp uxplay-src/build/uxplay.exe dist/
+          cp -v uxplay-src/build/uxplay.exe dist/
 
           # 僅複製 AirPlay 畫面解碼、D3D11 渲染與 WASAPI 音訊需要的 GStreamer 外掛
           PLUGINS=(
@@ -98,16 +99,27 @@ jobs:
             fi
           done
 
-          # 用 ldd 自動掃描並複製所有相依的 DLL（執行兩輪確保深層相依不遺漏）
-          for round in 1 2; do
-            ldd dist/uxplay.exe dist/*.dll dist/lib/gstreamer-1.0/*.dll 2>/dev/null \
-              | awk '/=> \/ucrt64\/bin\// {print $3}' \
-              | sort -u \
-              | xargs -r -I{} cp -u "{}" dist/
+          # 分三輪掃描相依 DLL，避免管線錯誤中斷並確保深層相依不遺漏
+          for round in 1 2 3; do
+            files=(dist/uxplay.exe dist/*.dll dist/lib/gstreamer-1.0/*.dll)
+            echo "第 $round 輪掃描，目前檔案數：${#files[@]}"
+            ldd "${files[@]}" > ldd_out.txt 2>/dev/null || true
+            awk '/=> \/ucrt64\/bin\// {print $3}' ldd_out.txt | sort -u > dll_list.txt
+            while IFS= read -r dll; do
+              if [ -n "$dll" ] && [ -f "$dll" ]; then
+                base="$(basename "$dll")"
+                if [ ! -f "dist/$base" ]; then
+                  cp "$dll" dist/
+                fi
+              fi
+            done < dll_list.txt
           done
+          rm -f ldd_out.txt dll_list.txt
 
-          echo "已打包 DLL 數量：$(ls -1 dist/*.dll | wc -l)"
-          echo "已打包 GStreamer 外掛數量：$(ls -1 dist/lib/gstreamer-1.0/*.dll | wc -l)"
+          dlls=(dist/*.dll)
+          plugins=(dist/lib/gstreamer-1.0/*.dll)
+          echo "已打包 DLL 數量：${#dlls[@]}"
+          echo "已打包 GStreamer 外掛數量：${#plugins[@]}"
 
       - name: 4. 壓縮成 uxplay-win64-portable.zip
         shell: pwsh
