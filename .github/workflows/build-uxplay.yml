@@ -43,7 +43,7 @@ jobs:
           export BONJOUR_SDK_HOME="$(cygpath -w /c/BonjourSDK)"
 
           git clone --depth 1 --branch "${{ inputs.uxplay_ref }}" https://github.com/FDH2/UxPlay.git uxplay-src
-          cmake -S uxplay-src -B uxplay-src/build -G Ninja -DUSE_DNS_SD=1
+          cmake -S uxplay-src -B uxplay-src/build -G Ninja -DUSE_DNS_SD=1 -DNO_MARCH_NATIVE=ON
           cmake --build uxplay-src/build
 
           ls -lh uxplay-src/build/uxplay.exe
@@ -57,8 +57,9 @@ jobs:
           mkdir -p dist/lib/gstreamer-1.0
           cp -v uxplay-src/build/uxplay.exe dist/
 
-          # 完整複製所有已安裝的 GStreamer 外掛（包含 libgstlevel.dll 與硬體解碼外掛）
+          # 完整複製所有已安裝的 GStreamer 外掛，並移除會產生無害警告的除錯外掛
           cp /ucrt64/lib/gstreamer-1.0/*.dll dist/lib/gstreamer-1.0/
+          rm -f dist/lib/gstreamer-1.0/libgstcodec2json.dll
 
           # 分三輪掃描相依 DLL（用 xargs 分批避免超過 Windows 指令長度限制）
           for round in 1 2 3; do
@@ -112,6 +113,6 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: UxPlay Windows CLI Portable (#${{ github.run_number }})
           body: |
-            由 GitHub Actions 自動編譯自 `FDH2/UxPlay`（分支：`${{ inputs.uxplay_ref }}`），內含完整 GStreamer 外掛。
+            由 GitHub Actions 自動編譯自 `FDH2/UxPlay`（分支：`${{ inputs.uxplay_ref }}`），已啟用 Apple Bonjour（`-DUSE_DNS_SD=1`）並內含完整 GStreamer 外掛。
           make_latest: true
           files: uxplay-win64-portable.zip
